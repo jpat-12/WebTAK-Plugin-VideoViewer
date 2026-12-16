@@ -43,7 +43,7 @@ function registerWithWebTAK() {
     const plugin = new pluginApi.models.Plugin({
       name: PLUGIN_ID,
       description: 'Floating, resizable windows for RTSP / RTSPS / SRT / RTMP / HLS feeds via the TAK Restreamer.',
-      version: '0.1.0',
+      version: '0.1.1',
       tools: [tool],
       drawers: [],
     });

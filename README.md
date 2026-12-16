@@ -34,7 +34,9 @@ plugin/
     config.js            Runtime config, persisted to localStorage
     restreamer.js        Source → HLS/WHEP URL resolver + on-demand MediaMTX API
     player.js            HLS (hls.js) + WHEP (WebRTC) playback, fallback + reconnect
-    window-manager.js    Floating, draggable, resizable windows
+    window-manager.js    Floating, draggable, resizable windows (+ grid mode, health readout)
+    layout.js            Grid maths (2x2 for four feeds)
+    health.js            Per-window bitrate / time-since-last-frame bookkeeping
     tak-video-library.js Reads TAK server video connections (/Marti/api/video)
     ui.js                Add-stream modal: Manual URL / TAK Library / Settings
     styles.js            Injected CSS (VISTA/ILWG theme)
@@ -54,6 +56,20 @@ python -m http.server 8080
 
 Click **Open a public HLS test feed** to verify playback, dragging, and resizing.
 Then set your Restreamer host and add a real `rtsp://` / `srt://` feed.
+
+## Watching several feeds
+
+- **Grid layout:** the &#8862; button on any window (or `TAKVideoViewer.setLayout('grid')`)
+  tiles every open window edge to edge: one fills the screen, two sit side by side, three or
+  four make a 2x2 wall (more feeds add rows/columns). Tiles follow browser resizes and
+  re-tile when a window opens or closes. Press &#8862; again to put every window back where
+  it was.
+- **Stream health:** each window's bottom-left corner shows the received bitrate (last
+  10 s) and the time since the last new frame. The readout turns amber after 5 s without a
+  frame and red after 15 s. With hls.js the bitrate counts downloaded fragments; with the
+  browser's built-in HLS it uses the decoder's byte counters, and shows `— kbps` where the
+  browser has neither.
+- Tests for both: `npm test` (`test/layout.test.mjs`, `test/health.test.mjs`).
 
 ## Configuration
 
@@ -79,6 +95,7 @@ All settings persist in `localStorage` (`takvv.config.v1`).
 | `.add()` | Open the Add-Stream dialog |
 | `.open(source, title?)` | Open a window directly for a source |
 | `.closeAll()` | Close every window |
+| `.setLayout('grid' \| 'free')` / `.toggleLayout()` | Tile all windows (2x2 for four feeds) / back to floating |
 | `.configure(patch)` / `.getConfig()` | Read/update config |
 | `.showLaunchButton(label?)` | Floating launch button (used as WebTAK fallback) |
 
@@ -110,6 +127,10 @@ sudo ./install.sh        # copies the bundle in + registers it in webtak-manifes
 It refuses to run if `webtak-manifest.json` is already invalid JSON (a broken manifest
 disables *all* plugin loading), and backs the file up before editing.
 `WEBTAK_DIR` defaults to `/opt/tak/extract/webtak` — override if yours differs.
+If the extract directory (`/opt/tak/extract`, the parent of `WEBTAK_DIR`) doesn't exist yet,
+`install.sh` first runs TAK Server's `setup-for-extracted-war.sh` (looked for in `/opt/tak/`
+and `/opt/tak/utils/`; set `SETUP_EXTRACTED_WAR=/path/to/it` if it lives elsewhere) and
+stops if that fails.
 Uninstall with `sudo ./install.sh --remove`. Hard-refresh WebTAK (Ctrl-Shift-R) after either.
 
 **Note on integration:** once loaded, the bundle's `boot()` runs and registers a real
