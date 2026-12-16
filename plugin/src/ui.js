@@ -137,13 +137,13 @@ function renderSettings(pane) {
         </select></div>
     </div>
     <div class="takvv-row">
-      <div class="takvv-field"><label>API port <span class="takvv-hint">(blank = 443/80 proxy)</span></label><input class="s-api" type="number" placeholder="blank for stream.example.org" value="${attr(c.apiPort)}" /></div>
+      <div class="takvv-field"><label>API port <span class="takvv-hint">(blank = 443/80 proxy)</span></label><input class="s-api" type="number" placeholder="blank if reverse-proxied" value="${attr(c.apiPort)}" /></div>
       <div class="takvv-field"><label>MediaMTX port</label><input class="s-mtx" type="number" value="${attr(c.mediamtxPort)}" /></div>
     </div>
     <div class="takvv-field">
       <label>API key (X-API-Key)</label>
       <input class="s-apikey" type="password" placeholder="required for the TAK Library list and on-demand pulls" value="${attr(c.apiKey)}" />
-      <div class="takvv-hint">Used to list streams (GET /api/streams) and to pull external sources.</div>
+      <div class="takvv-hint">Used to list streams (GET /api/streams) and to pull external sources. Stored only in this browser; use your own key.</div>
     </div>
     <div class="takvv-field">
       <label><input class="s-videoonly" type="checkbox" ${c.videoOnly ? 'checked' : ''} style="width:auto;margin-right:6px"> Video only (drop audio — lighter, matches the video wall)</label>

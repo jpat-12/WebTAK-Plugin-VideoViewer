@@ -11,10 +11,27 @@
 //
 // Backend: raytheonbbn/tak-video-restreamer — MediaMTX + a Flask API on :3000.
 // Browser playback is HLS only (no WebRTC/WHEP). The Flask CORS proxy endpoint is
-// the default because it is no-auth and sends Access-Control-Allow-Origin: * , which
-// is what lets WebTAK (a different origin) embed the video.
+// the default because it sends Access-Control-Allow-Origin: * , which is what lets
+// WebTAK (a different origin) embed the video. The Restreamer does not authenticate
+// that endpoint itself; restrict it at your reverse proxy (see README "Security").
+//
+// The API key is per-user only: it comes from the Settings tab (this browser's
+// localStorage), never from deploy-time defaults, so no shared key is ever shipped
+// inside the plugin bundle that every WebTAK client downloads.
 
 const STORAGE_KEY = 'takvv.config.v1';
+
+// hls.js 1.7.5 from npm, served verbatim by jsDelivr. The integrity hash is the
+// sha384 of dist/hls.min.js in the npm tarball. Bump both together.
+const HLS_JS_VERSION = '1.7.5';
+const HLS_JS_CDN_URL = `https://cdn.jsdelivr.net/npm/hls.js@${HLS_JS_VERSION}/dist/hls.min.js`;
+const HLS_JS_CDN_INTEGRITY = 'sha384-OYXwUsBNRex9vwWB4Qxhv5BJQXmysScivKT6Q/AC3xiCOcczxtUcVMrTZ4DbM7M2';
+
+// Settings that must never come from deploy-time defaults (they'd be served to every client).
+const PER_USER_ONLY = ['apiKey'];
+
+// Earlier builds saved this floating-version URL into localStorage; upgrade it to the pinned one.
+const LEGACY_HLS_JS_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
 
 const DEFAULTS = {
   // Restreamer host WITHOUT scheme/port, e.g. "restreamer.example.org".
@@ -22,12 +39,12 @@ const DEFAULTS = {
   scheme: 'https',            // 'https' | 'http'
 
   // Flask API + HLS proxy + ABR playlists. Blank = reverse-proxied on 443/80
-  // (e.g. https://stream.example.org). Use 3000 to hit Flask directly.
+  // (e.g. https://restreamer.example.org). Use 3000 to hit Flask directly.
   apiPort: '',
   mediamtxPort: 8888,         // MediaMTX native HLS (used only by hlsMode 'direct')
 
   // Which HLS URL to play:
-  //   'proxy'  -> :apiPort/api/hls/proxy/{name}/index.m3u8   (no auth, CORS *, recommended)
+  //   'proxy'  -> :apiPort/api/hls/proxy/{name}/index.m3u8   (CORS *, recommended)
   //   'abr'    -> :apiPort/hls/{name}/master.m3u8            (adaptive bitrate)
   //   'direct' -> :mediamtxPort/{name}/index.m3u8            (MediaMTX native; may lack CORS)
   hlsMode: 'proxy',
@@ -36,14 +53,17 @@ const DEFAULTS = {
   videoOnly: true,
 
   // API key (X-API-Key) — needed to list streams (TAK Library) and to pull external sources.
+  // Per-user: set in Settings, stored only in this browser. Ignored in deploy defaults.
   apiKey: '',
 
   // When a raw rtsp/rtsps/srt/rtmp URL is added, POST it to /api/streams/{name}/pull
   // so the server pulls it. Requires apiKey.
   useOnDemandApi: false,
 
-  // hls.js is loaded lazily from here if window.Hls is not already present.
-  hlsJsUrl: 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js',
+  // hls.js fallback URL, used if window.Hls is absent and the Restreamer's /static copy
+  // can't be loaded. Pinned to an exact version and checked with Subresource Integrity
+  // (HLS_JS_CDN_INTEGRITY) when it is this default URL.
+  hlsJsUrl: HLS_JS_CDN_URL,
 
   // TAK server base for reading the video library (VideoConnections). Blank = current origin.
   takServerBase: '',
@@ -57,8 +77,12 @@ let current = load();
 // Deploy-time defaults injected by install.sh as `window.__TAKVV_DEFAULTS__ = {...}`
 // (prepended to the served bundle) so operators never have to open Settings.
 function deployDefaults() {
-  try { return (typeof window !== 'undefined' && window.__TAKVV_DEFAULTS__) || {}; }
+  let d = {};
+  try { d = (typeof window !== 'undefined' && window.__TAKVV_DEFAULTS__) || {}; }
   catch { return {}; }
+  const out = { ...d };
+  for (const k of PER_USER_ONLY) delete out[k];
+  return out;
 }
 
 // Precedence: built-in DEFAULTS < install.sh deploy defaults < the user's saved settings.
@@ -66,7 +90,9 @@ function load() {
   const base = { ...DEFAULTS, ...deployDefaults() };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? { ...base, ...JSON.parse(raw) } : base;
+    const saved = raw ? JSON.parse(raw) : {};
+    if (saved.hlsJsUrl === LEGACY_HLS_JS_URL) delete saved.hlsJsUrl;
+    return { ...base, ...saved };
   } catch {
     return base;
   }
@@ -93,7 +119,7 @@ function setConfig(patch) {
 //
 // Browsers cannot play RTSP / RTSPS / SRT / RTMP directly. The Restreamer ingests those
 // under a stream NAME and republishes each as HLS. Endpoints ({name} is a bare name):
-//   proxy  (no auth, CORS *) : {scheme}://{host}:{apiPort}/api/hls/proxy/{name}/index.m3u8
+//   proxy  (CORS *)          : {scheme}://{host}:{apiPort}/api/hls/proxy/{name}/index.m3u8
 //   abr                      : {scheme}://{host}:{apiPort}/hls/{name}/master.m3u8
 //   direct (MediaMTX native) : {scheme}://{host}:{mediamtxPort}/{name}/index.m3u8
 // Raw external sources are pulled server-side via POST /api/streams/{name}/pull.
@@ -132,7 +158,7 @@ async function fetchWithTimeout(url, opts = {}, ms = 8000) {
 
 function origin(cfg, port) {
   // Omit the port when it's blank or the scheme's default — so a reverse-proxied
-  // Restreamer on 443/80 (e.g. https://stream.example.org) resolves without ":3000".
+  // Restreamer on 443/80 (e.g. https://restreamer.example.org) resolves without ":3000".
   const isDefault = (cfg.scheme === 'https' && String(port) === '443')
                  || (cfg.scheme === 'http' && String(port) === '80');
   const suffix = (!port || isDefault) ? '' : `:${port}`;
@@ -291,16 +317,24 @@ const MAX_FATAL = 6;           // fatal errors before giving up on a candidate
 function loadHlsJs() {
   if (window.Hls) return Promise.resolve(window.Hls);
   if (hlsJsPromise) return hlsJsPromise;
-  const inject = (src) => new Promise((res, rej) => {
+  const inject = (src, integrity) => new Promise((res, rej) => {
     const s = document.createElement('script');
     const to = setTimeout(() => { s.remove(); rej(new Error('timeout ' + src)); }, 8000);
+    if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; }
     s.src = src;
     s.onload = () => { clearTimeout(to); res(window.Hls); };
     s.onerror = () => { clearTimeout(to); rej(new Error('load ' + src)); };
     document.head.appendChild(s);
   });
-  hlsJsPromise = inject(hlsJsLibUrl())
-    .catch(() => inject(getConfig().hlsJsUrl))   // fall back to CDN if /static is unreachable
+  // Only the pinned CDN default carries an integrity hash; other URLs are the
+  // Restreamer's /static copy or an operator-chosen local copy.
+  const sri = (url) => (url === HLS_JS_CDN_URL ? HLS_JS_CDN_INTEGRITY : '');
+  const primary = hlsJsLibUrl();
+  hlsJsPromise = inject(primary, sri(primary))
+    .catch(() => {   // fall back to the configured hlsJsUrl if /static is unreachable
+      const url = getConfig().hlsJsUrl;
+      return inject(url, sri(url));
+    })
     .catch(() => { hlsJsPromise = null; throw new Error('Failed to load hls.js'); });
   return hlsJsPromise;
 }
@@ -822,13 +856,13 @@ function renderSettings(pane) {
         </select></div>
     </div>
     <div class="takvv-row">
-      <div class="takvv-field"><label>API port <span class="takvv-hint">(blank = 443/80 proxy)</span></label><input class="s-api" type="number" placeholder="blank for stream.example.org" value="${attr(c.apiPort)}" /></div>
+      <div class="takvv-field"><label>API port <span class="takvv-hint">(blank = 443/80 proxy)</span></label><input class="s-api" type="number" placeholder="blank if reverse-proxied" value="${attr(c.apiPort)}" /></div>
       <div class="takvv-field"><label>MediaMTX port</label><input class="s-mtx" type="number" value="${attr(c.mediamtxPort)}" /></div>
     </div>
     <div class="takvv-field">
       <label>API key (X-API-Key)</label>
       <input class="s-apikey" type="password" placeholder="required for the TAK Library list and on-demand pulls" value="${attr(c.apiKey)}" />
-      <div class="takvv-hint">Used to list streams (GET /api/streams) and to pull external sources.</div>
+      <div class="takvv-hint">Used to list streams (GET /api/streams) and to pull external sources. Stored only in this browser; use your own key.</div>
     </div>
     <div class="takvv-field">
       <label><input class="s-videoonly" type="checkbox" ${c.videoOnly ? 'checked' : ''} style="width:auto;margin-right:6px"> Video only (drop audio — lighter, matches the video wall)</label>
