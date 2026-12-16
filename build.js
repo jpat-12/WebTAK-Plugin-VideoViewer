@@ -23,6 +23,8 @@ const MODULES = [
   'tak-video-library.js',
   'player.js',
   'styles.js',
+  'layout.js',
+  'health.js',
   'window-manager.js',
   'ui.js',
   'core.js',

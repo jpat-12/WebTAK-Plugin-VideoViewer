@@ -37,6 +37,11 @@ class VideoViewer {
 
   closeAll() { this._mgr?.closeAll(); return this; }
 
+  /** 'grid' tiles every open window (2x2 for four feeds); 'free' restores floating windows. */
+  setLayout(mode) { this.mount(); return this._mgr.setLayout(mode); }
+  toggleLayout() { this.mount(); return this._mgr.toggleLayout(); }
+  getLayout() { return this._mgr ? this._mgr.layout : 'free'; }
+
   /** Merge runtime config (Restreamer host, ports, transport, …). */
   configure(patch) { return setConfig(patch); }
   getConfig() { return getConfig(); }
