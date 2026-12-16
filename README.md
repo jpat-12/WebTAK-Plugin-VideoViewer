@@ -61,16 +61,45 @@ Set via the **Settings** tab in the Add-Stream dialog, or programmatically:
 
 ```js
 window.TAKVideoViewer.configure({
-  restreamerHost: 'operator.vista.ilwg.us',
+  restreamerHost: 'restreamer.example.org',   // placeholder: your Restreamer, no scheme/port
   scheme: 'https',
-  hlsPort: 8888,
-  webrtcPort: 8889,
-  preferredTransport: 'hls',   // or 'webrtc' for sub-second latency
-  useOnDemandApi: false,       // POST raw sources to MediaMTX API (port 9997)
+  apiPort: '',                 // blank = reverse-proxied on 443/80; '3000' = Flask directly
+  mediamtxPort: 8888,          // only for hlsMode 'direct'
+  hlsMode: 'proxy',            // 'proxy' | 'abr' | 'direct'
+  apiKey: '',                  // the user's own X-API-Key (see Security below)
+  useOnDemandApi: false,       // POST raw sources to /api/streams/{name}/pull
 });
 ```
 
 All settings persist in `localStorage` (`takvv.config.v1`).
+
+## Security
+
+- **API key is per user.** The Restreamer `X-API-Key` (needed for the TAK Library list and
+  on-demand pulls) is entered by each user in **Settings** and kept only in that browser's
+  `localStorage`. `install.sh` does not put a key into the bundle, and the plugin ignores an
+  `apiKey` in deploy-time defaults, because the bundle is downloaded by every WebTAK client.
+  Give each user (or group) their own key so one can be revoked without touching the rest.
+  If an older install baked a key into the bundle, re-run `install.sh` and rotate that key.
+  Playback itself does not need a key.
+- **Lock down the HLS proxy.** The Restreamer's `/api/hls/proxy/…` endpoint (the default
+  `hlsMode`) does not check credentials itself. Put the Restreamer behind a reverse proxy
+  that restricts who can reach it (VPN/LAN only, client certificates, or SSO), and set
+  `Access-Control-Allow-Origin` to your WebTAK origin rather than `*` where you can.
+- **No real endpoints in the repo.** Hostnames in code, docs and the demo are placeholders
+  (`restreamer.example.org`). Real values live in `.takvv-deploy.env` (gitignored) or in
+  each user's Settings.
+- **hls.js is pinned.** The CDN fallback is `hls.js@1.7.5` with a Subresource Integrity
+  hash (`HLS_JS_VERSION` / `HLS_JS_CDN_INTEGRITY` in `plugin/src/config.js`). To upgrade,
+  change both: `npm pack hls.js@<ver>`, then
+  `openssl dgst -sha384 -binary package/dist/hls.min.js | openssl base64 -A`.
+
+## Tests
+
+```bash
+npm test          # node --test: Restreamer URL resolution + config defaults
+node build.js     # rebuild dist/ after any change under plugin/
+```
 
 ## Public API (`window.TAKVideoViewer`)
 
@@ -107,6 +136,7 @@ sudo ./install.sh        # copies the bundle in + registers it in webtak-manifes
    { "path": "plugins/takvv-video-viewer/webtak-video-viewer.plugin.js", "title": "Video Viewer", "enabled": true }
    ```
 
+It bakes in the Restreamer host settings only, never an API key (see **Security**).
 It refuses to run if `webtak-manifest.json` is already invalid JSON (a broken manifest
 disables *all* plugin loading), and backs the file up before editing.
 `WEBTAK_DIR` defaults to `/opt/tak/extract/webtak` — override if yours differs.
@@ -129,8 +159,9 @@ button so the viewer stays usable regardless. `window.TAKVideoViewer` is always 
 
 - **WHEP/WebRTC** uses a minimal non-trickle SDP exchange — works on LAN and most MediaMTX
   setups. Behind strict NAT you may need to configure ICE servers in MediaMTX.
-- **hls.js** loads lazily from a CDN (`config.hlsJsUrl`). If your WebTAK CSP blocks CDNs,
-  bundle hls.js and point `hlsJsUrl` at a local copy, or rely on native HLS (Safari/iOS).
+- **hls.js** loads lazily from the Restreamer's `/static/hls.min.js`, falling back to a
+  pinned, integrity-checked CDN copy (`config.hlsJsUrl`). If your WebTAK CSP blocks CDNs,
+  point `hlsJsUrl` at a local copy, or rely on native HLS (Safari/iOS).
 - **CORS**: the Restreamer must allow the WebTAK origin for HLS/WHEP fetches. MediaMTX:
   set `hlsAllowOrigin` / `webrtcAllowOrigin` (or `*`).
 - Cross-origin **mixed content**: serve the Restreamer over HTTPS when WebTAK is HTTPS.

@@ -51,7 +51,7 @@
     import viewer from '../plugin/src/core.js';
 
     document.getElementById('cfg').onclick = () => {
-      const host = prompt('TAK Restreamer host (e.g. operator.vista.ilwg.us):', viewer.getConfig().restreamerHost || '');
+      const host = prompt('TAK Restreamer host (e.g. restreamer.example.org):', viewer.getConfig().restreamerHost || '');
       if (host !== null) { viewer.configure({ restreamerHost: host.trim() }); alert('Saved: ' + (host || '(cleared)')); }
     };
     document.getElementById('add').onclick = () => viewer.add();

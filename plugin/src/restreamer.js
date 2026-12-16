@@ -3,7 +3,7 @@
 //
 // Browsers cannot play RTSP / RTSPS / SRT / RTMP directly. The Restreamer ingests those
 // under a stream NAME and republishes each as HLS. Endpoints ({name} is a bare name):
-//   proxy  (no auth, CORS *) : {scheme}://{host}:{apiPort}/api/hls/proxy/{name}/index.m3u8
+//   proxy  (CORS *)          : {scheme}://{host}:{apiPort}/api/hls/proxy/{name}/index.m3u8
 //   abr                      : {scheme}://{host}:{apiPort}/hls/{name}/master.m3u8
 //   direct (MediaMTX native) : {scheme}://{host}:{mediamtxPort}/{name}/index.m3u8
 // Raw external sources are pulled server-side via POST /api/streams/{name}/pull.
@@ -43,7 +43,7 @@ async function fetchWithTimeout(url, opts = {}, ms = 8000) {
 
 function origin(cfg, port) {
   // Omit the port when it's blank or the scheme's default — so a reverse-proxied
-  // Restreamer on 443/80 (e.g. https://stream.prod.ilwg.us) resolves without ":3000".
+  // Restreamer on 443/80 (e.g. https://restreamer.example.org) resolves without ":3000".
   const isDefault = (cfg.scheme === 'https' && String(port) === '443')
                  || (cfg.scheme === 'http' && String(port) === '80');
   const suffix = (!port || isDefault) ? '' : `:${port}`;
