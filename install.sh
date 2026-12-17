@@ -4,8 +4,10 @@
 #
 # WebTAK loads plugins listed in webtak-manifest.json via loadScript() (a classic
 # <script>), so this installer:
-#   1. prompts once for the Restreamer config and bakes it into the served bundle
-#      (so operators never have to open the plugin's Settings tab)
+#   1. prompts once for the Restreamer host settings and bakes them into the served
+#      bundle (so operators never have to open the plugin's Settings tab). The
+#      Restreamer API key is NOT baked in: the bundle is served to every WebTAK
+#      client, so each user enters their own key in Settings (stored in their browser).
 #   2. copies the bundle into  <webtak>/plugins/takvv-video-viewer/
 #   3. adds an entry to the manifest's "plugins" array (idempotent)
 #
@@ -55,22 +57,26 @@ configure_defaults() {
   if [ "$need_prompt" = "1" ] && [ -e /dev/tty ]; then
     echo "── Restreamer configuration (baked into the plugin so users don't set it) ──"
     local x
-    read -r -p "Restreamer host [${TAKVV_HOST:-stream.example.org}]: " x </dev/tty || true
-    TAKVV_HOST="${x:-${TAKVV_HOST:-stream.example.org}}"
+    read -r -p "Restreamer host, e.g. restreamer.example.org [${TAKVV_HOST:-<none>}]: " x </dev/tty || true
+    TAKVV_HOST="${x:-${TAKVV_HOST:-}}"
     read -r -p "Scheme https/http [${TAKVV_SCHEME:-https}]: " x </dev/tty || true
     TAKVV_SCHEME="${x:-${TAKVV_SCHEME:-https}}"
     read -r -p "API port — blank if reverse-proxied on 443/80 [${TAKVV_APIPORT:-<blank>}]: " x </dev/tty || true
     TAKVV_APIPORT="${x:-${TAKVV_APIPORT:-}}"
     read -r -p "HLS mode proxy/abr/direct [${TAKVV_HLSMODE:-proxy}]: " x </dev/tty || true
     TAKVV_HLSMODE="${x:-${TAKVV_HLSMODE:-proxy}}"
-    read -r -p "API key (X-API-Key, for the stream list) [${TAKVV_APIKEY:+<keep existing>}]: " x </dev/tty || true
-    TAKVV_APIKEY="${x:-${TAKVV_APIKEY:-}}"
-    echo "NOTE: the API key is embedded in the plugin JS served to WebTAK clients (auth-gated at :8446)."
+    echo "NOTE: the Restreamer API key is not baked in. Each user sets their own in the plugin's Settings tab."
   elif [ "$need_prompt" = "1" ]; then
     echo "No TTY & no saved config — installing with blank defaults; set the host in the plugin's Settings tab."
   else
     echo "Using saved Restreamer config from .takvv-deploy.env (use --reconfigure to change)."
   fi
+
+  if [ -n "${TAKVV_APIKEY:-}" ]; then
+    echo "WARNING: .takvv-deploy.env has a TAKVV_APIKEY from an older install. It is no longer"
+    echo "         used or saved. Earlier installs served it to every WebTAK client: rotate it."
+  fi
+  unset TAKVV_APIKEY
 
   local old_umask
   old_umask="$(umask)"
@@ -80,7 +86,6 @@ TAKVV_HOST='${TAKVV_HOST:-}'
 TAKVV_SCHEME='${TAKVV_SCHEME:-https}'
 TAKVV_APIPORT='${TAKVV_APIPORT:-}'
 TAKVV_HLSMODE='${TAKVV_HLSMODE:-proxy}'
-TAKVV_APIKEY='${TAKVV_APIKEY:-}'
 EOF
   # Restore the caller's umask — leaking 077 into later file writes (e.g. the
   # manifest rewrite below) silently made webtak-manifest.json root-only and
@@ -97,11 +102,11 @@ else
   configure_defaults
   mkdir -p "$DEST_DIR"
   # Prepend the deploy-time defaults, then the bundle. json.dumps keeps it valid + escaped.
-  python3 - "${TAKVV_HOST:-}" "${TAKVV_SCHEME:-https}" "${TAKVV_APIPORT:-}" "${TAKVV_APIKEY:-}" "${TAKVV_HLSMODE:-proxy}" <<'PY' > "$DEST_DIR/$BUNDLE"
+  python3 - "${TAKVV_HOST:-}" "${TAKVV_SCHEME:-https}" "${TAKVV_APIPORT:-}" "${TAKVV_HLSMODE:-proxy}" <<'PY' > "$DEST_DIR/$BUNDLE"
 import json, sys
-h, scheme, port, key, mode = sys.argv[1:6]
+h, scheme, port, mode = sys.argv[1:5]
 print("window.__TAKVV_DEFAULTS__=" + json.dumps({
-    "restreamerHost": h, "scheme": scheme, "apiPort": port, "apiKey": key, "hlsMode": mode,
+    "restreamerHost": h, "scheme": scheme, "apiPort": port, "hlsMode": mode,
 }) + ";")
 PY
   cat "$SRC_BUNDLE" >> "$DEST_DIR/$BUNDLE"
@@ -145,5 +150,6 @@ PY
 if [ "$REMOVE" = "1" ]; then
   echo "Uninstalled. Hard-refresh WebTAK (Ctrl-Shift-R)."
 else
-  echo "Done. Hard-refresh WebTAK (Ctrl-Shift-R). The plugin is preconfigured — no Settings needed."
+  echo "Done. Hard-refresh WebTAK (Ctrl-Shift-R). Host settings are preconfigured; users who"
+  echo "need the TAK Library list or on-demand pulls enter their own API key in Settings."
 fi

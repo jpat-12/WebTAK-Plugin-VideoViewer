@@ -2,7 +2,7 @@
 // URLs. hls.js config, error recovery, and stall handling mirror the TAK Video
 // Restreamer's own videowall.html so playback is smooth instead of glitchy.
 
-import { getConfig } from './config.js';
+import { getConfig, HLS_JS_CDN_URL, HLS_JS_CDN_INTEGRITY } from './config.js';
 import { resolve, ensurePull, hlsJsLibUrl } from './restreamer.js';
 
 let hlsJsPromise = null;
@@ -30,16 +30,24 @@ const MAX_FATAL = 6;           // fatal errors before giving up on a candidate
 function loadHlsJs() {
   if (window.Hls) return Promise.resolve(window.Hls);
   if (hlsJsPromise) return hlsJsPromise;
-  const inject = (src) => new Promise((res, rej) => {
+  const inject = (src, integrity) => new Promise((res, rej) => {
     const s = document.createElement('script');
     const to = setTimeout(() => { s.remove(); rej(new Error('timeout ' + src)); }, 8000);
+    if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; }
     s.src = src;
     s.onload = () => { clearTimeout(to); res(window.Hls); };
     s.onerror = () => { clearTimeout(to); rej(new Error('load ' + src)); };
     document.head.appendChild(s);
   });
-  hlsJsPromise = inject(hlsJsLibUrl())
-    .catch(() => inject(getConfig().hlsJsUrl))   // fall back to CDN if /static is unreachable
+  // Only the pinned CDN default carries an integrity hash; other URLs are the
+  // Restreamer's /static copy or an operator-chosen local copy.
+  const sri = (url) => (url === HLS_JS_CDN_URL ? HLS_JS_CDN_INTEGRITY : '');
+  const primary = hlsJsLibUrl();
+  hlsJsPromise = inject(primary, sri(primary))
+    .catch(() => {   // fall back to the configured hlsJsUrl if /static is unreachable
+      const url = getConfig().hlsJsUrl;
+      return inject(url, sri(url));
+    })
     .catch(() => { hlsJsPromise = null; throw new Error('Failed to load hls.js'); });
   return hlsJsPromise;
 }
