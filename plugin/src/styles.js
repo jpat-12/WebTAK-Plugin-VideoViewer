@@ -33,11 +33,22 @@ const CSS = `
   font-size: 13px; cursor: pointer; border-radius: 4px; line-height: 1; flex: 0 0 auto; }
 .takvv-btn:hover { background: hsla(0,0%,100%,.12); color: var(--color-text, #eee); }
 
-.takvv-body { position: relative; flex: 1; background: var(--color-background, #000); }
-.takvv-body video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+.takvv-body { position: relative; flex: 1; min-height: 0; background: var(--color-background, #000); }
+.takvv-body video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  background: #000; display: block; }
 .takvv-status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--color-icon, gray); font-size: 12px; text-align: center; padding: 8px; pointer-events: none; }
 .takvv-status.hidden { display: none; }
+.takvv-health { position: absolute; left: 6px; bottom: 6px; padding: 2px 6px; border-radius: 4px;
+  background: rgba(0,0,0,.6); color: var(--color-text, #eee); font-size: 11px; line-height: 1.4;
+  font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+.takvv-health.stale { color: #f2b12a; }
+.takvv-health.dead { color: #ff5c54; }
+.takvv-health.waiting { color: var(--color-icon, gray); }
+
+.takvv-grid-mode .takvv-win { resize: none; min-width: 0; min-height: 0; }
+.takvv-grid-mode .takvv-bar { cursor: default; }
+.takvv-grid-mode .takvv-grid { color: var(--color-text, #eee); background: hsla(0,0%,100%,.12); }
 
 .takvv-modal-wrap { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 2147483100;
   display: flex; align-items: center; justify-content: center; pointer-events: auto;

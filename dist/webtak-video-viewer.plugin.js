@@ -340,10 +340,11 @@ function loadHlsJs() {
 }
 
 class Player {
-  constructor(video, source, { onStatus } = {}) {
+  constructor(video, source, { onStatus, onBytes } = {}) {
     this.video = video;
     this.source = source;
     this.onStatus = onStatus || (() => {});
+    this.onBytes = onBytes || (() => {});   // media bytes received (for the health readout)
     this._hls = null;
     this._retryTimer = null;
     this._stallTimer = null;
@@ -410,6 +411,11 @@ class Player {
       hls.loadSource(url);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => { this._status('live'); video.play().catch(() => {}); });
+      // Bytes per fragment (or LL-HLS part) feed the window's bitrate readout.
+      hls.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+        const stats = (data.part || data.frag || {}).stats;
+        this.onBytes((stats && stats.loaded) || (data.payload && data.payload.byteLength) || 0);
+      });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
         if (++this._fatalCount > MAX_FATAL) return this._onFailure();
@@ -513,11 +519,22 @@ const CSS = `
   font-size: 13px; cursor: pointer; border-radius: 4px; line-height: 1; flex: 0 0 auto; }
 .takvv-btn:hover { background: hsla(0,0%,100%,.12); color: var(--color-text, #eee); }
 
-.takvv-body { position: relative; flex: 1; background: var(--color-background, #000); }
-.takvv-body video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+.takvv-body { position: relative; flex: 1; min-height: 0; background: var(--color-background, #000); }
+.takvv-body video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  background: #000; display: block; }
 .takvv-status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--color-icon, gray); font-size: 12px; text-align: center; padding: 8px; pointer-events: none; }
 .takvv-status.hidden { display: none; }
+.takvv-health { position: absolute; left: 6px; bottom: 6px; padding: 2px 6px; border-radius: 4px;
+  background: rgba(0,0,0,.6); color: var(--color-text, #eee); font-size: 11px; line-height: 1.4;
+  font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+.takvv-health.stale { color: #f2b12a; }
+.takvv-health.dead { color: #ff5c54; }
+.takvv-health.waiting { color: var(--color-icon, gray); }
+
+.takvv-grid-mode .takvv-win { resize: none; min-width: 0; min-height: 0; }
+.takvv-grid-mode .takvv-bar { cursor: default; }
+.takvv-grid-mode .takvv-grid { color: var(--color-text, #eee); background: hsla(0,0%,100%,.12); }
 
 .takvv-modal-wrap { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 2147483100;
   display: flex; align-items: center; justify-content: center; pointer-events: auto;
@@ -581,12 +598,161 @@ function injectStyles() {
 }
 
 
+/* ===== src/layout.js ===== */
+// Grid layout maths for the video windows (pure, no DOM, so it is unit-tested in node).
+//
+// Grid mode tiles the open windows edge to edge: 1 feed fills the area, 2 sit side by
+// side, 3-4 form a 2x2 wall, and more keep adding rows/columns (3x3 for 5-9, ...).
+
+const GRID_GAP = 6;
+const GRID_MARGIN = 8;
+
+/** Columns x rows for n tiles: 1 -> 1x1, 2 -> 2x1, 3-4 -> 2x2, 5-6 -> 3x2, 7-9 -> 3x3. */
+function gridShape(n) {
+  if (n <= 1) return { cols: 1, rows: 1 };
+  const cols = Math.ceil(Math.sqrt(n));
+  return { cols, rows: Math.ceil(n / cols) };
+}
+
+/**
+ * Rectangles (viewport px) for n tiles inside area {left, top, width, height}.
+ * Tiles fill row by row; every tile in the grid has the same size.
+ */
+function gridRects(n, area, gap = GRID_GAP) {
+  if (n <= 0) return [];
+  const { cols, rows } = gridShape(n);
+  const w = Math.floor((area.width - gap * (cols - 1)) / cols);
+  const h = Math.floor((area.height - gap * (rows - 1)) / rows);
+  const rects = [];
+  for (let i = 0; i < n; i++) {
+    const c = i % cols;
+    const r = Math.floor(i / cols);
+    rects.push({ left: area.left + c * (w + gap), top: area.top + r * (h + gap), width: w, height: h });
+  }
+  return rects;
+}
+
+/** The area the grid fills: the viewport inset by a margin. */
+function viewportArea(vw, vh, margin = GRID_MARGIN) {
+  return { left: margin, top: margin, width: Math.max(0, vw - 2 * margin), height: Math.max(0, vh - 2 * margin) };
+}
+
+
+/* ===== src/health.js ===== */
+// Per-window stream health: received bitrate and time since the last decoded frame.
+// Pure bookkeeping (no DOM), so it is unit-tested in node; the window feeds it bytes
+// from hls.js fragment loads and polls the <video> element once a second.
+//
+// Native HLS playback (Safari, and Chromium builds with built-in HLS) gives no fragment
+// sizes, so there the bitrate comes from the element's decoded-byte counters instead
+// (webkitVideoDecodedByteCount + webkitAudioDecodedByteCount) where the browser has them.
+
+const BITRATE_WINDOW_MS = 10000;   // bitrate = bytes received over the last 10 s
+const STALE_MS = 5000;             // amber after 5 s without a new frame
+const DEAD_MS = 15000;             // red after 15 s
+
+class StreamHealth {
+  constructor() { this.reset(); }
+
+  /** Forget everything (new connection / reload). */
+  reset(now = Date.now()) {
+    this._chunks = [];             // [{t, bytes}]
+    this._since = now;             // when this connection started measuring
+    this.lastFrameAt = null;
+    this._frames = null;           // last decoded-frame count seen
+    this._time = null;             // last currentTime seen
+    this._decoded = null;          // last decoded-byte count seen
+    this._netBytes = false;        // true once the player reports network bytes
+  }
+
+  /** A media chunk of `bytes` arrived over the network at `now` (hls.js). */
+  addBytes(bytes, now = Date.now()) {
+    if (!(bytes > 0)) return;
+    if (!this._netBytes) { this._netBytes = true; this._chunks = []; }   // network bytes win
+    this._chunks.push({ t: now, bytes });
+    this._prune(now);
+  }
+
+  /**
+   * Poll the player. `frames` is the decoded-frame count (null if the browser has no
+   * counter); `time` is video.currentTime. Either one moving on counts as a new frame.
+   * `decodedBytes` (null if unsupported) is used for the bitrate only when the player
+   * reports no network bytes.
+   */
+  sample({ frames = null, time = null, decodedBytes = null } = {}, now = Date.now()) {
+    if (decodedBytes != null) {
+      const delta = this._decoded == null ? 0 : decodedBytes - this._decoded;
+      if (delta > 0 && !this._netBytes) { this._chunks.push({ t: now, bytes: delta }); this._prune(now); }
+      this._decoded = decodedBytes;   // a drop (new source) just re-baselines
+    }
+    const framesMoved = frames != null && this._frames != null && frames > this._frames;
+    const timeMoved = time != null && this._time != null && time > this._time;
+    if (framesMoved || timeMoved) this.lastFrameAt = now;
+    if (frames != null) this._frames = frames;
+    if (time != null) this._time = time;
+  }
+
+  /** A frame was presented right now (requestVideoFrameCallback). */
+  noteFrame(now = Date.now()) { this.lastFrameAt = now; }
+
+  /** Bits per second over the window, or null before any data arrived. */
+  bitrateBps(now = Date.now()) {
+    this._prune(now);
+    if (!this._chunks.length) return null;
+    const bytes = this._chunks.reduce((s, c) => s + c.bytes, 0);
+    // Divide by the window, or by how long we've been measuring if that's shorter.
+    const span = Math.max(1000, Math.min(BITRATE_WINDOW_MS, now - this._since));
+    return (bytes * 8 * 1000) / span;
+  }
+
+  /** ms since the last new frame, or null if none has been seen yet. */
+  sinceLastFrameMs(now = Date.now()) {
+    return this.lastFrameAt == null ? null : Math.max(0, now - this.lastFrameAt);
+  }
+
+  /** 'ok' | 'stale' | 'dead' | 'waiting' (no frame yet). */
+  level(now = Date.now()) {
+    const ms = this.sinceLastFrameMs(now);
+    if (ms == null) return 'waiting';
+    if (ms >= DEAD_MS) return 'dead';
+    if (ms >= STALE_MS) return 'stale';
+    return 'ok';
+  }
+
+  _prune(now) {
+    const cutoff = now - BITRATE_WINDOW_MS;
+    while (this._chunks.length && this._chunks[0].t < cutoff) this._chunks.shift();
+  }
+}
+
+function formatBitrate(bps) {
+  if (bps == null) return '— kbps';
+  if (bps >= 1e6) return (bps / 1e6).toFixed(bps >= 1e7 ? 0 : 1) + ' Mbps';
+  return Math.round(bps / 1000) + ' kbps';
+}
+
+function formatAge(ms) {
+  if (ms == null) return 'no frames yet';
+  if (ms < 1000) return 'frame <1s ago';
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `frame ${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `frame ${m}m ${s % 60}s ago`;
+  return `frame ${Math.floor(m / 60)}h ${m % 60}m ago`;
+}
+
+
 /* ===== src/window-manager.js ===== */
 // Floating, draggable, resizable video windows layered over the WebTAK map.
 //
 // Each window owns a <video> + a Player. Resizing uses native CSS `resize: both`;
 // dragging is handled via pointer events on the title bar. Windows cascade on open,
 // clamp to the viewport, and bring-to-front on interaction.
+//
+// Grid mode (toggle with the grid button on any window, or TAKVideoViewer.setLayout('grid'))
+// tiles every open window edge to edge, 2x2 for four feeds; switching back restores each
+// window's free position and size. Each window shows its stream health (received bitrate
+// and time since the last frame) in the bottom-left corner.
 
 
 const STATE_LABEL = { live: 'LIVE', connecting: 'Connecting', error: 'Offline', connecting_: 'Connecting' };
@@ -599,6 +765,8 @@ class VideoWindowManager {
     this.windows = new Set();
     this._z = 10;
     this._cascade = 0;
+    this.layout = 'free';
+    this._onResize = () => this._applyGrid();
   }
 
   /** @param {{title?:string, source:string}} opts */
@@ -609,14 +777,44 @@ class VideoWindowManager {
     win.moveTo(60 + offset, 70 + offset);
     win.bringToFront();
     win.play();
+    if (this.layout === 'grid') { win.saveFreeRect(); this._applyGrid(); }
     return win;
   }
 
   bringToFront(win) { win.el.style.zIndex = String(++this._z); }
 
-  remove(win) { this.windows.delete(win); }
+  remove(win) {
+    this.windows.delete(win);
+    if (this.layout === 'grid') this._applyGrid();
+  }
 
   closeAll() { [...this.windows].forEach((w) => w.close()); }
+
+  /** 'free' (floating windows) or 'grid' (tiled wall, 2x2 for four feeds). */
+  setLayout(mode) {
+    const next = mode === 'grid' ? 'grid' : 'free';
+    if (next === this.layout) return this.layout;
+    this.layout = next;
+    this.root.classList.toggle('takvv-grid-mode', next === 'grid');
+    if (next === 'grid') {
+      this.windows.forEach((w) => w.saveFreeRect());
+      window.addEventListener('resize', this._onResize);
+      this._applyGrid();
+    } else {
+      window.removeEventListener('resize', this._onResize);
+      this.windows.forEach((w) => w.restoreFreeRect());
+    }
+    return this.layout;
+  }
+
+  toggleLayout() { return this.setLayout(this.layout === 'grid' ? 'free' : 'grid'); }
+
+  _applyGrid() {
+    if (this.layout !== 'grid') return;
+    const wins = [...this.windows];
+    const rects = gridRects(wins.length, viewportArea(window.innerWidth, window.innerHeight));
+    wins.forEach((w, i) => w.setRect(rects[i]));
+  }
 }
 
 class VideoWindow {
@@ -630,6 +828,7 @@ class VideoWindow {
       <div class="takvv-bar">
         <span class="takvv-dot"></span>
         <span class="takvv-title"></span>
+        <button class="takvv-btn takvv-grid" title="Grid layout on/off">&#8862;</button>
         <button class="takvv-btn takvv-reload" title="Reconnect">&#10227;</button>
         <button class="takvv-btn takvv-mute" title="Mute/unmute">&#128264;</button>
         <button class="takvv-btn takvv-min" title="Minimize">&#8211;</button>
@@ -638,23 +837,28 @@ class VideoWindow {
       <div class="takvv-body">
         <video playsinline muted></video>
         <div class="takvv-status">Connecting…</div>
+        <div class="takvv-health waiting"></div>
       </div>`;
     this.el = el;
     this.titleEl = el.querySelector('.takvv-title');
     this.dotEl = el.querySelector('.takvv-dot');
     this.statusEl = el.querySelector('.takvv-status');
     this.video = el.querySelector('video');
+    this.healthEl = el.querySelector('.takvv-health');
     this.titleEl.textContent = title;
     this.titleEl.title = source;
+    this.health = new StreamHealth();
 
     manager.root.appendChild(el);
     this._wireControls();
     this._wireDrag();
+    this._startHealth();
     el.addEventListener('pointerdown', () => manager.bringToFront(this));
   }
 
   _wireControls() {
     this.el.querySelector('.takvv-close').addEventListener('click', () => this.close());
+    this.el.querySelector('.takvv-grid').addEventListener('click', () => this.manager.toggleLayout());
     this.el.querySelector('.takvv-reload').addEventListener('click', () => this.play());
     this.el.querySelector('.takvv-min').addEventListener('click', () => this.el.classList.toggle('takvv-min'));
     const muteBtn = this.el.querySelector('.takvv-mute');
@@ -669,6 +873,7 @@ class VideoWindow {
     let sx, sy, ox, oy, dragging = false;
     bar.addEventListener('pointerdown', (e) => {
       if (e.target.closest('.takvv-btn')) return;   // don't drag when hitting a control
+      if (this.manager.layout === 'grid') return;   // tiles stay put in grid mode
       dragging = true;
       bar.setPointerCapture(e.pointerId);
       sx = e.clientX; sy = e.clientY;
@@ -691,14 +896,60 @@ class VideoWindow {
     this.el.style.top = Math.min(Math.max(0, y), maxY) + 'px';
   }
 
+  /** Place the window at an exact rect (grid mode). */
+  setRect({ left, top, width, height }) {
+    Object.assign(this.el.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' });
+  }
+
+  /** Remember the free-mode position/size so leaving grid mode puts the window back. */
+  saveFreeRect() {
+    const { left, top, width, height } = this.el.style;
+    this._freeRect = { left, top, width, height };
+  }
+
+  restoreFreeRect() {
+    if (this._freeRect) Object.assign(this.el.style, this._freeRect);
+  }
+
   bringToFront() { this.manager.bringToFront(this); }
 
   play() {
     if (this.player) this.player.destroy();
+    this.health.reset();
+    this._renderHealth();
     this.player = new Player(this.video, this.source, {
       onStatus: ({ state, detail }) => this._setStatus(state, detail),
+      onBytes: (n) => this.health.addBytes(n),
     });
     this.player.start();
+  }
+
+  // Poll once a second: a decoded-frame counter or currentTime moving on counts as a
+  // new frame. requestVideoFrameCallback (Chromium/Safari) marks frames exactly.
+  _startHealth() {
+    const v = this.video;
+    this._healthTimer = setInterval(() => {
+      const q = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null;
+      const frames = q ? q.totalVideoFrames : (typeof v.webkitDecodedFrameCount === 'number' ? v.webkitDecodedFrameCount : null);
+      const decodedBytes = typeof v.webkitVideoDecodedByteCount === 'number'
+        ? v.webkitVideoDecodedByteCount + (v.webkitAudioDecodedByteCount || 0) : null;
+      this.health.sample({ frames, time: v.currentTime, decodedBytes });
+      this._renderHealth();
+    }, 1000);
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        if (this._closed) return;
+        this.health.noteFrame();
+        v.requestVideoFrameCallback(onFrame);
+      };
+      v.requestVideoFrameCallback(onFrame);
+    }
+  }
+
+  _renderHealth() {
+    const now = Date.now();
+    this.healthEl.textContent = `${formatBitrate(this.health.bitrateBps(now))} · ${formatAge(this.health.sinceLastFrameMs(now))}`;
+    this.healthEl.className = 'takvv-health ' + this.health.level(now);
   }
 
   _setStatus(state, detail) {
@@ -712,6 +963,8 @@ class VideoWindow {
   }
 
   close() {
+    this._closed = true;
+    clearInterval(this._healthTimer);
     if (this.player) this.player.destroy();
     this.el.remove();
     this.manager.remove(this);
@@ -932,6 +1185,11 @@ class VideoViewer {
 
   closeAll() { this._mgr?.closeAll(); return this; }
 
+  /** 'grid' tiles every open window (2x2 for four feeds); 'free' restores floating windows. */
+  setLayout(mode) { this.mount(); return this._mgr.setLayout(mode); }
+  toggleLayout() { this.mount(); return this._mgr.toggleLayout(); }
+  getLayout() { return this._mgr ? this._mgr.layout : 'free'; }
+
   /** Merge runtime config (Restreamer host, ports, transport, …). */
   configure(patch) { return setConfig(patch); }
   getConfig() { return getConfig(); }
@@ -1006,7 +1264,7 @@ function registerWithWebTAK() {
     const plugin = new pluginApi.models.Plugin({
       name: PLUGIN_ID,
       description: 'Floating, resizable windows for RTSP / RTSPS / SRT / RTMP / HLS feeds via the TAK Restreamer.',
-      version: '0.1.0',
+      version: '0.1.1',
       tools: [tool],
       drawers: [],
     });

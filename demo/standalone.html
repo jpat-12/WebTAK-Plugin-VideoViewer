@@ -35,6 +35,7 @@
     <h2>2 · Open streams</h2>
     <button id="add">+ Add Stream (dialog)</button>
     <button id="sample-hls">Open a public HLS test feed</button>
+    <button id="grid">Grid layout on/off</button>
     <button id="closeall">Close all windows</button>
 
     <h2>Notes</h2>
@@ -43,7 +44,10 @@
       (MediaMTX) to repackage them — the plugin plays <code>:8888/&lt;path&gt;/index.m3u8</code> (HLS) or
       <code>:8889/&lt;path&gt;/whep</code> (WebRTC).<br>
       • A direct <code>.m3u8</code> URL plays with no Restreamer.<br>
-      • Drag a window by its title bar; resize from the bottom-right corner.
+      • Drag a window by its title bar; resize from the bottom-right corner.<br>
+      • Grid layout (button above, or &#8862; on any window) tiles open windows: 2&times;2 for four feeds.<br>
+      • Bottom-left of each window: received bitrate and time since the last frame
+      (amber after 5 s without a new frame, red after 15 s).
     </p>
   </div>
 
@@ -56,6 +60,7 @@
     };
     document.getElementById('add').onclick = () => viewer.add();
     document.getElementById('closeall').onclick = () => viewer.closeAll();
+    document.getElementById('grid').onclick = () => viewer.toggleLayout();
     document.getElementById('sample-hls').onclick = () =>
       viewer.open('https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8', 'Mux HLS test feed');
   </script>

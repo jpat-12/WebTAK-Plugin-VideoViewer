@@ -53,10 +53,11 @@ function loadHlsJs() {
 }
 
 export class Player {
-  constructor(video, source, { onStatus } = {}) {
+  constructor(video, source, { onStatus, onBytes } = {}) {
     this.video = video;
     this.source = source;
     this.onStatus = onStatus || (() => {});
+    this.onBytes = onBytes || (() => {});   // media bytes received (for the health readout)
     this._hls = null;
     this._retryTimer = null;
     this._stallTimer = null;
@@ -123,6 +124,11 @@ export class Player {
       hls.loadSource(url);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => { this._status('live'); video.play().catch(() => {}); });
+      // Bytes per fragment (or LL-HLS part) feed the window's bitrate readout.
+      hls.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+        const stats = (data.part || data.frag || {}).stats;
+        this.onBytes((stats && stats.loaded) || (data.payload && data.payload.byteLength) || 0);
+      });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
         if (++this._fatalCount > MAX_FATAL) return this._onFailure();

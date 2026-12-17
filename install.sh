@@ -31,6 +31,37 @@ SRC_BUNDLE="$SCRIPT_DIR/dist/$BUNDLE"
 ENV_FILE="$SCRIPT_DIR/.takvv-deploy.env"
 
 command -v python3 >/dev/null || { echo "ERROR: python3 required."; exit 1; }
+
+# --- Make sure TAK Server's WAR has been extracted ----------------------------
+# WebTAK is only served from disk (and so only picks up plugins) after TAK Server's
+# setup-for-extracted-war.sh has unpacked the WAR into /opt/tak/extract. On a fresh
+# server that directory doesn't exist yet, so run the setup script first.
+# Overrides: TAK_EXTRACT_DIR (default: parent of WEBTAK_DIR), SETUP_EXTRACTED_WAR
+# (default: setup-for-extracted-war.sh next to the extract dir, or in its utils/).
+EXTRACT_DIR="${TAK_EXTRACT_DIR:-$(dirname "$WEBTAK_DIR")}"
+TAK_HOME="$(dirname "$EXTRACT_DIR")"
+find_setup_script() {
+  if [ -n "${SETUP_EXTRACTED_WAR:-}" ]; then echo "$SETUP_EXTRACTED_WAR"; return; fi
+  local c
+  for c in "$TAK_HOME/setup-for-extracted-war.sh" "$TAK_HOME/utils/setup-for-extracted-war.sh"; do
+    [ -f "$c" ] && { echo "$c"; return; }
+  done
+  echo "$TAK_HOME/setup-for-extracted-war.sh"
+}
+if [ "${1:-}" != "--remove" ] && [ ! -d "$EXTRACT_DIR" ]; then
+  SETUP_SCRIPT="$(find_setup_script)"
+  echo "$EXTRACT_DIR not found: TAK Server's WAR has not been extracted yet."
+  [ -f "$SETUP_SCRIPT" ] || {
+    echo "ERROR: $SETUP_SCRIPT not found. Run TAK Server's setup-for-extracted-war.sh"
+    echo "       (or set SETUP_EXTRACTED_WAR to its path), then re-run this installer."
+    exit 1
+  }
+  echo "Running $SETUP_SCRIPT ..."
+  ( cd "$(dirname "$SETUP_SCRIPT")" && bash "$SETUP_SCRIPT" ) \
+    || { echo "ERROR: $SETUP_SCRIPT failed."; exit 1; }
+  [ -d "$EXTRACT_DIR" ] || { echo "ERROR: $EXTRACT_DIR still missing after $SETUP_SCRIPT."; exit 1; }
+fi
+
 [ -f "$MANIFEST" ] || { echo "ERROR: $MANIFEST not found. Set WEBTAK_DIR."; exit 1; }
 
 # Guard: refuse to touch a manifest that is already invalid JSON (would wipe icon sets etc.).
