@@ -78,9 +78,34 @@ esac
 REMOVE=0; [ "$MODE" = "remove" ] && REMOVE=1
 
 # --- Restreamer configuration (prompt once, persist, reuse) -------------------
+# Reads the saved answers as data. Sourcing the file would run anything in it as root,
+# and a value containing a quote could break out of the quoting.
+load_env_file() {
+  [ -f "$ENV_FILE" ] || return 0
+  local key value
+  while IFS='=' read -r key value; do
+    value="${value#\'}"; value="${value%\'}"
+    case "$key" in
+      TAKVV_HOST|TAKVV_SCHEME|TAKVV_APIPORT|TAKVV_HLSMODE|TAKVV_APIKEY) printf -v "$key" '%s' "$value" ;;
+    esac
+  done < "$ENV_FILE"
+}
+
+# Refuses values that are not a plain host, scheme, port or mode, so nothing odd is baked
+# into the plugin bundle or written back to the env file.
+validate_defaults() {
+  if ! [[ "${TAKVV_HOST:-}" =~ ^[A-Za-z0-9.-]*$ ]]; then
+    echo "ERROR: Restreamer host must be a plain hostname (letters, digits, dots, dashes)." >&2; exit 1
+  fi
+  case "${TAKVV_SCHEME:-https}" in https|http) ;; *) echo "ERROR: scheme must be https or http." >&2; exit 1 ;; esac
+  if ! [[ "${TAKVV_APIPORT:-}" =~ ^[0-9]{0,5}$ ]]; then
+    echo "ERROR: API port must be a number or blank." >&2; exit 1
+  fi
+  case "${TAKVV_HLSMODE:-proxy}" in proxy|abr|direct) ;; *) echo "ERROR: HLS mode must be proxy, abr or direct." >&2; exit 1 ;; esac
+}
+
 configure_defaults() {
-  # shellcheck disable=SC1090
-  [ -f "$ENV_FILE" ] && . "$ENV_FILE"
+  load_env_file
   local need_prompt=0
   [ "$MODE" = "reconfigure" ] && need_prompt=1
   [ -z "${TAKVV_HOST:-}" ] && need_prompt=1
@@ -108,6 +133,7 @@ configure_defaults() {
     echo "         used or saved. Earlier installs served it to every WebTAK client: rotate it."
   fi
   unset TAKVV_APIKEY
+  validate_defaults
 
   local old_umask
   old_umask="$(umask)"
