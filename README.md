@@ -1,14 +1,73 @@
 # WebTAK Video Viewer Plugin
 
-Floating, resizable video windows for **RTSP / RTSPS / SRT / RTMP / HLS** feeds, layered
-over the WebTAK map. Streams are played through your **TAK Restreamer** (MediaMTX), which
-ingests the raw protocols and republishes each as browser-playable **HLS** or **WebRTC (WHEP)**.
+Watch live video in WebTAK. Each camera or drone feed opens in its own window over the map, and you can move it, resize
+it, or show several side by side.
 
-Built for the ILWG CAP / VISTA stack.
+**New to TAK?** TAK (Team Awareness Kit) is a family of map apps that show a team where everyone is. **WebTAK** is the
+version that runs in a web browser, served by your **TAK Server**. A **plugin** is an add-on for it.
+
+## What you need
+
+- A **TAK Server** with WebTAK, and administrator (`sudo`) access to it
+- A **TAK Restreamer**, a server built on [MediaMTX](https://github.com/bluenviron/mediamtx) that turns camera streams
+  into video a browser can play. Without one, only links ending in `.m3u8` (HLS) work.
+  [Why is it needed?](#why-a-restreamer-is-required)
+- git and Python 3 on the TAK Server
+
+## Try it first, without a server
+
+```bash
+git clone https://github.com/jpat-12/WebTAK-Plugin-VideoViewer.git
+cd WebTAK-Plugin-VideoViewer
+python3 -m http.server 8080
+```
+
+Open <http://localhost:8080/demo/standalone.html> and click **Open a public HLS test feed**. A video window should open
+that you can drag and resize.
+
+## Install it on your TAK Server
+
+1. On the TAK Server, run:
+
+   ```bash
+   git clone https://github.com/jpat-12/WebTAK-Plugin-VideoViewer.git
+   cd WebTAK-Plugin-VideoViewer
+   sudo ./install.sh
+   ```
+
+2. Answer the questions about your Restreamer: its host name (without `https://`), `http` or `https`, the API port and
+   the playback mode. Press Enter to accept a suggested answer.
+3. In your browser, open WebTAK and press **Ctrl+Shift+R** to reload it fully. Every WebTAK user now has the plugin.
+
+| To… | Do this |
+|---|---|
+| **Change the Restreamer settings** | `sudo ./install.sh --reconfigure` |
+| **Update** | `git pull`, then `sudo ./install.sh` |
+| **Repair after a TAK Server upgrade** | `sudo ./install.sh` again, because the upgrade replaces WebTAK's files |
+| **Remove** | `sudo ./install.sh --remove` |
+
+## Use it
+
+1. In WebTAK, open **Video Streamer** from the side menu, or the round 📹 button if your version shows that instead.
+2. Add a stream:
+   - **Manual URL:** paste a stream address, such as `rtsp://…`, `srt://…` or `https://…/index.m3u8`.
+   - **TAK Library:** pick a stream that is already on your Restreamer. This needs your own Restreamer API key, entered
+     once under **Settings**.
+3. Drag the window by its title bar. The &#8862; button tiles all open windows.
+
+## If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| The plugin doesn't appear | Reload with Ctrl+Shift+R, then run `sudo ./install.sh` again and read its messages |
+| The window opens but shows no video | Check the feed on the Restreamer itself. If it plays there, the Restreamer must allow your WebTAK address (CORS): see [Notes & limits](#notes--limits) |
+| Nothing plays and WebTAK uses `https` | The Restreamer must use `https` too. Browsers block mixed content |
+| The TAK Library list is empty | Enter your API key under **Settings** |
+| The corner readout is amber or red | No new picture for 5 or 15 seconds. The camera or its connection has stalled |
 
 ---
 
-## Why a Restreamer is required (read this first)
+## Why a Restreamer is required
 
 Browsers **cannot** play RTSP, RTSPS, SRT, or RTMP. There is no HTML5, MSE, or WebRTC path
 that consumes those directly. The only way to show them in any web client (WebTAK included)
@@ -22,40 +81,6 @@ is a server-side gateway that repackages them. Your **TAK Restreamer (MediaMTX)*
 So the plugin never touches a raw socket — it resolves every source to a Restreamer URL.
 
 ---
-
-## Layout
-
-```
-plugin/
-  plugin.json            Plugin manifest
-  index.js               WebTAK entry shim (registration + fallback launch button)
-  src/
-    core.js              Framework-free singleton (window.TAKVideoViewer)
-    config.js            Runtime config, persisted to localStorage
-    restreamer.js        Source → HLS/WHEP URL resolver + on-demand MediaMTX API
-    player.js            HLS (hls.js) + WHEP (WebRTC) playback, fallback + reconnect
-    window-manager.js    Floating, draggable, resizable windows (+ grid mode, health readout)
-    layout.js            Grid maths (2x2 for four feeds)
-    health.js            Per-window bitrate / time-since-last-frame bookkeeping
-    tak-video-library.js Reads TAK server video connections (/Marti/api/video)
-    ui.js                Add-stream modal: Manual URL / TAK Library / Settings
-    styles.js            Injected CSS (VISTA/ILWG theme)
-demo/
-  standalone.html        Test the whole engine WITHOUT WebTAK
-```
-
----
-
-## Try it now (no WebTAK needed)
-
-```bash
-cd "WebTAK-Plugin-VideoViewer"
-python -m http.server 8080
-# open http://localhost:8080/demo/standalone.html
-```
-
-Click **Open a public HLS test feed** to verify playback, dragging, and resizing.
-Then set your Restreamer host and add a real `rtsp://` / `srt://` feed.
 
 ## Watching several feeds
 
@@ -110,27 +135,7 @@ All settings persist in `localStorage` (`takvv.config.v1`).
   change both: `npm pack hls.js@<ver>`, then
   `openssl dgst -sha384 -binary package/dist/hls.min.js | openssl base64 -A`.
 
-## Tests
-
-```bash
-npm test          # node --test: Restreamer URL resolution + config defaults
-node build.js     # rebuild dist/ after any change under plugin/
-```
-
-## Public API (`window.TAKVideoViewer`)
-
-| Method | Purpose |
-|--------|---------|
-| `.add()` | Open the Add-Stream dialog |
-| `.open(source, title?)` | Open a window directly for a source |
-| `.closeAll()` | Close every window |
-| `.setLayout('grid' \| 'free')` / `.toggleLayout()` | Tile all windows (2x2 for four feeds) / back to floating |
-| `.configure(patch)` / `.getConfig()` | Read/update config |
-| `.showLaunchButton(label?)` | Floating launch button (used as WebTAK fallback) |
-
----
-
-## Installing into WebTAK
+## How the installer works
 
 WebTAK loads plugins listed in **`webtak-manifest.json`** via `loadScript()` — a classic
 `<script>`, **not** an ES module. So the deployed artifact is a single self-contained bundle
@@ -186,4 +191,44 @@ button so the viewer stays usable regardless. `window.TAKVideoViewer` is always 
 - **CORS**: the Restreamer must allow the WebTAK origin for HLS/WHEP fetches. MediaMTX:
   set `hlsAllowOrigin` / `webrtcAllowOrigin` (or `*`).
 - Cross-origin **mixed content**: serve the Restreamer over HTTPS when WebTAK is HTTPS.
+
+---
+
+## Layout
+
 ```
+plugin/
+  plugin.json            Plugin manifest
+  index.js               WebTAK entry shim (registration + fallback launch button)
+  src/
+    core.js              Framework-free singleton (window.TAKVideoViewer)
+    config.js            Runtime config, persisted to localStorage
+    restreamer.js        Source → HLS/WHEP URL resolver + on-demand MediaMTX API
+    player.js            HLS (hls.js) + WHEP (WebRTC) playback, fallback + reconnect
+    window-manager.js    Floating, draggable, resizable windows (+ grid mode, health readout)
+    layout.js            Grid maths (2x2 for four feeds)
+    health.js            Per-window bitrate / time-since-last-frame bookkeeping
+    tak-video-library.js Reads TAK server video connections (/Marti/api/video)
+    ui.js                Add-stream modal: Manual URL / TAK Library / Settings
+    styles.js            Injected CSS (VISTA/ILWG theme)
+demo/
+  standalone.html        Test the whole engine WITHOUT WebTAK
+```
+
+## Tests
+
+```bash
+npm test          # node --test: Restreamer URL resolution + config defaults
+node build.js     # rebuild dist/ after any change under plugin/
+```
+
+## Public API (`window.TAKVideoViewer`)
+
+| Method | Purpose |
+|--------|---------|
+| `.add()` | Open the Add-Stream dialog |
+| `.open(source, title?)` | Open a window directly for a source |
+| `.closeAll()` | Close every window |
+| `.setLayout('grid' \| 'free')` / `.toggleLayout()` | Tile all windows (2x2 for four feeds) / back to floating |
+| `.configure(patch)` / `.getConfig()` | Read/update config |
+| `.showLaunchButton(label?)` | Floating launch button (used as WebTAK fallback) |
