@@ -1,3 +1,21 @@
+# Private files, SDK files and builds that must never be committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials.json
+*.har
+*.pcap
+node_modules/
+CoreConfig.xml
+.DS_Store
+Thumbs.db
+
 # Ignore everything in Working-Exclude
 Working-Exclude/
 
