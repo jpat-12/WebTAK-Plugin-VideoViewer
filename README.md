@@ -3,6 +3,16 @@
 Watch live video in WebTAK. Each camera or drone feed opens in its own window over the map, and you can move it, resize
 it, or show several side by side.
 
+## What it looks like
+
+![Two video windows, Drone 1 and River camera, floating over a map, each with buttons to tile, reload, mute, minimize and close](docs/images/video-windows.png)
+
+*Two feeds open over the map. Each window can be moved and resized. Made-up data on a stand-in map, not a real WebTAK.*
+
+![The Add Video Stream box on its TAK Library tab, listing five streams with live or idle status and viewer counts](docs/images/stream-library.png)
+
+*Picking a stream that is already on your Restreamer. Made-up data.*
+
 **New to TAK?** TAK (Team Awareness Kit) is a family of map apps that show a team where everyone is. **WebTAK** is the
 version that runs in a web browser, served by your **TAK Server**. A **plugin** is an add-on for it.
 
